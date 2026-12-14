@@ -12,7 +12,7 @@ import * as fsp from 'fs/promises';
 import { Parser, Language as WasmLanguage } from 'web-tree-sitter';
 import { ExtractionError, Language } from '../types';
 
-export type GrammarLanguage = Exclude<Language, 'svelte' | 'vue' | 'astro' | 'liquid' | 'razor' | 'yaml' | 'twig' | 'xml' | 'properties' | 'unknown'>;
+export type GrammarLanguage = Exclude<Language, 'svelte' | 'vue' | 'astro' | 'liquid' | 'razor' | 'asp' | 'yaml' | 'twig' | 'xml' | 'properties' | 'unknown'>;
 
 /**
  * WASM filename map — maps each language to its .wasm grammar file
@@ -46,6 +46,7 @@ const WASM_GRAMMAR_FILES: Record<GrammarLanguage, string> = {
   cfquery: 'tree-sitter-cfquery.wasm',
   cobol: 'tree-sitter-cobol.wasm',
   vbnet: 'tree-sitter-vbnet.wasm',
+  vbscript: 'tree-sitter-vbscript.wasm',
   erlang: 'tree-sitter-erlang.wasm',
   solidity: 'tree-sitter-solidity.wasm',
   terraform: 'tree-sitter-terraform.wasm',
@@ -90,6 +91,13 @@ export const EXTENSION_MAP: Record<string, Language> = {
   // component tags to their C# types; markup isn't a tree-sitter grammar).
   '.cshtml': 'razor',
   '.razor': 'razor',
+  // Classic ASP pages and global.asa — custom AspExtractor (the server code
+  // inside <% %> / <script runat="server"> is VBScript). An `.inc` holding
+  // <% %> is ASP too, decided by content (see detectLanguage).
+  '.asp': 'asp',
+  '.asa': 'asp',
+  // Standalone VBScript (Windows Script Host).
+  '.vbs': 'vbscript',
   '.php': 'php',
   // Drupal-specific PHP file extensions
   '.module': 'php',
@@ -400,7 +408,7 @@ export async function initGrammars(): Promise<void> {
  */
 const VENDORED_WASM_LANGS: ReadonlySet<GrammarLanguage> = new Set([
   'pascal', 'scala', 'lua', 'luau', 'csharp', 'r', 'cfml', 'cfscript', 'cfquery',
-  'cobol', 'vbnet', 'erlang', 'terraform', 'arkts', 'nix',
+  'cobol', 'vbnet', 'vbscript', 'erlang', 'terraform', 'arkts', 'nix',
   'typescript', 'tsx', 'javascript', 'jsx', 'java', 'python', 'go',
   // R7a (C/C++ kernel port prep): tree-sitter-c v0.24.2 (b780e47) +
   // tree-sitter-cpp v0.23.4 (f41e1a0), parser.c/scanner.c sha-matched against
@@ -487,6 +495,10 @@ function expandGrammarLanguages(languages: Language[]): Language[] {
   }
   // A view's `@code` blocks are C#, its `<script>` blocks JavaScript or
   // TypeScript. A sync that re-reads only a view loads what the view needs.
+  // A Classic ASP page's server code is VBScript.
+  if (languages.includes('asp')) {
+    languages = [...languages, 'vbscript'];
+  }
   if (languages.includes('razor')) {
     languages = [...languages, 'csharp', 'typescript', 'javascript'];
   }
@@ -635,8 +647,10 @@ export function detectLanguage(filePath: string, source?: string, overrides?: Re
   // (`{$I defs.inc}`: directive blocks, declaration fragments), so it is
   // decided per file by content (#2279). An explicit codegraph.json mapping
   // for `.inc` is the user's answer and is not second-guessed.
-  if (lang === 'php' && ext === '.inc' && source && !(overrides && overrides[ext]) && looksLikePascalInclude(source)) {
-    return 'pascal';
+  if (lang === 'php' && ext === '.inc' && source && !(overrides && overrides[ext])) {
+    // Classic ASP includes its `.inc` files too, which hold <% %> server code.
+    if (looksLikeAspInclude(source)) return 'asp';
+    if (looksLikePascalInclude(source)) return 'pascal';
   }
 
   return lang;
@@ -644,6 +658,17 @@ export function detectLanguage(filePath: string, source?: string, overrides?: Re
 
 /** A PHP open tag: `<?php` in any case, or the short echo `<?=` (never `<?xml`). */
 const PHP_OPEN_TAG_RE = /<\?(?:php|=)/i;
+
+/** ASP server code: a `<% … %>` block or a `<script runat="server">`. */
+const ASP_SERVER_CODE_RE = /<%|<script\b[^>]*\brunat\s*=\s*["']?server/i;
+
+/**
+ * An `.inc` that holds Classic ASP server code and no PHP. PHP has had no
+ * `<% %>` tags since PHP 7, and Pascal writes no `<%`.
+ */
+export function looksLikeAspInclude(source: string): boolean {
+  return ASP_SERVER_CODE_RE.test(source) && !PHP_OPEN_TAG_RE.test(source);
+}
 
 // Building blocks for the Pascal line shapes below. A line start allows
 // indentation and the BOM Windows editors write (a BOM'd Delphi include must
@@ -1041,6 +1066,7 @@ export function isLanguageSupported(language: Language): boolean {
   if (language === 'astro') return true; // custom extractor (frontmatter/script block delegation)
   if (language === 'liquid') return true; // custom regex extractor
   if (language === 'razor') return true; // custom RazorExtractor (.cshtml/.razor markup)
+  if (language === 'asp') return true; // custom AspExtractor (server code read with the vbscript grammar)
   if (language === 'yaml') return true; // file-level tracking only; Drupal routing extraction via framework resolver
   if (language === 'twig') return true; // file-level tracking only
   if (language === 'xml') return true; // MyBatis mapper extractor
@@ -1054,6 +1080,7 @@ export function isLanguageSupported(language: Language): boolean {
  */
 export function isGrammarLoaded(language: Language): boolean {
   if (language === 'svelte' || language === 'vue' || language === 'astro' || language === 'liquid' || language === 'razor') return true;
+  if (language === 'asp') return languageCache.has('vbscript');
   if (language === 'yaml' || language === 'twig') return true; // no WASM grammar needed
   if (language === 'xml' || language === 'properties') return true; // no WASM grammar needed
   return languageCache.has(language);
@@ -1185,6 +1212,8 @@ export function getLanguageDisplayName(language: Language): string {
     cfquery: 'CFQuery (SQL)',
     cobol: 'COBOL',
     vbnet: 'Visual Basic .NET',
+    vbscript: 'VBScript',
+    asp: 'Classic ASP',
     erlang: 'Erlang',
     terraform: 'Terraform',
     arkts: 'ArkTS',

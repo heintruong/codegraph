@@ -2226,6 +2226,37 @@ export function isPhpIncludePathRef(ref: UnresolvedRef): boolean {
 }
 
 /**
+ * Is this a Classic ASP `<!--#include file|virtual="…"-->`? It names a file
+ * (see asp-extractor.ts), never a symbol.
+ */
+export function isAspIncludeRef(ref: UnresolvedRef): boolean {
+  return ref.language === 'asp' && ref.referenceKind === 'imports';
+}
+
+/**
+ * The file a Classic ASP include names. `file="x.inc"` is relative to the
+ * including file; `virtual="/x.inc"` (written with a leading `/`) to the
+ * web root, which is the project root or a folder in it, so it is the project
+ * file at that path, else the one project file whose path ends with it. IIS
+ * reads paths without regard to case, and so does this.
+ */
+export function resolveAspInclude(includePath: string, fromFile: string, context: ResolutionContext): Node | null {
+  const basename = includePath.split('/').pop();
+  if (!basename) return null;
+  const files = context.getNodesByLowerName(basename.toLowerCase()).filter((n) => n.kind === 'file');
+  if (files.length === 0) return null;
+  if (includePath.startsWith('/')) {
+    const want = includePath.slice(1).toLowerCase();
+    const exact = files.find((n) => n.filePath.toLowerCase() === want);
+    if (exact) return exact;
+    const under = files.filter((n) => n.filePath.toLowerCase().endsWith('/' + want));
+    return under.length === 1 ? under[0]! : null;
+  }
+  const want = path.posix.normalize(path.posix.join(path.posix.dirname(fromFile.replace(/\\/g, '/')), includePath)).toLowerCase();
+  return files.find((n) => n.filePath.toLowerCase() === want) ?? null;
+}
+
+/**
  * Is this a COBOL COPY / EXEC SQL INCLUDE copybook reference? These resolve
  * to files only (or stay unresolved for compiler-supplied members) — never
  * to a same-named symbol via the name-matcher.
@@ -3648,6 +3679,13 @@ export function resolveViaImport(
       };
     }
     return null;
+  }
+
+  // Classic ASP `#include` — a file→file edge, or none: a path that names no
+  // project file must not be name-matched to a same-named symbol.
+  if (isAspIncludeRef(ref)) {
+    const fileNode = resolveAspInclude(ref.referenceName, ref.filePath, context);
+    return fileNode ? { original: ref, targetNodeId: fileNode.id, confidence: 0.9, resolvedBy: 'import' } : null;
   }
 
   // PHP include/require — resolve the static string path to a file→file

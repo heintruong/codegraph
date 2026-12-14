@@ -31,6 +31,7 @@ import { cfscriptExtractor } from './cfscript';
 import { cfqueryExtractor } from './cfquery';
 import { cobolExtractor } from './cobol';
 import { vbnetExtractor } from './vbnet';
+import { vbscriptExtractor } from './vbscript';
 import { erlangExtractor } from './erlang';
 import { solidityExtractor } from './solidity';
 import { terraformExtractor } from './terraform';
@@ -64,6 +65,7 @@ export const EXTRACTORS: Partial<Record<Language, LanguageExtractor>> = {
   cfquery: cfqueryExtractor,
   cobol: cobolExtractor,
   vbnet: vbnetExtractor,
+  vbscript: vbscriptExtractor,
   erlang: erlangExtractor,
   solidity: solidityExtractor,
   terraform: terraformExtractor,

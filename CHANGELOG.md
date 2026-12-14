@@ -14,6 +14,7 @@ and adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### New Features
 
+- CodeGraph now indexes Classic ASP and VBScript (`.asp`, `.asa`, `.inc`, `.vbs`): the VBScript in a page is read with its functions, subs, classes and calls, each `#include` links the page to the file it pulls in, and a call on an object made with `Set x = New SomeClass`, even in another included file, reaches that class's method.
 - Svelte components are now read by the native engine, with the same results as before.
 - Nix files now parse in the native Rust engine, so indexing Nix projects such as nixpkgs and NixOS configurations is faster.
 - Visual Basic .NET now parses in the native Rust engine, so indexing VB.NET projects is faster.

@@ -123,6 +123,8 @@ export const LANGUAGES = [
   'cfquery',
   'cobol',
   'vbnet',
+  'vbscript',
+  'asp',
   'erlang',
   'terraform',
   'unknown',

@@ -17,6 +17,7 @@ import { JS_ARRAY_METHODS, JS_BROWSER_HOST_GLOBALS, JS_BUILT_INS, JS_BUILTIN_MET
 import { SWIFT_TYPE_PATH_CALL, resolveSwiftTypePathCall } from './swift-type-visibility';
 import { dartImportPrefixes, dartLibrarySees, dartPrefixSees, dartPrivateVisible, inSameDartLibrary } from './dart-libraries';
 import { isDartLocallyBound } from './dart-local-scope';
+import { isVbscriptLanguage, matchVbscriptTypedCall } from './vbscript-receivers';
 import { breakVbTie, isVbMemberInScope, isVbNestedTypeInScope, isVbTypeQualifiedBy, matchVbTypedCall, preferVbProject, sameVbProject } from './vbnet-receivers';
 import { cppAliasedClass, cppAliasedTypeName, cppAliasedTypeWritten, cppDeclaresLocalAlias, cppParentScope, cppScopesWithin, cppTemplateArguments, cppTemplateParameters, cppTypeNamesDeclared, cppTypeSegments, isCppPointerType, resolveCppAliasedType, stripCppTemplateArguments, type CppAliasedType } from './cpp-type-aliases';
 import { clearCppNamespaceMemos, cppMacroNamespaceFrames, cppMacroNamespaceHeads, cppNameMacros, cppNamespaceAliases } from './cpp-namespaces';
@@ -174,6 +175,8 @@ const LANGUAGE_FAMILY: Record<string, string> = {
   csharp: 'dotnet', razor: 'dotnet', vbnet: 'dotnet',
   svelte: 'web', vue: 'web', astro: 'web',
   cfml: 'cfml', cfscript: 'cfml',
+  // A Classic ASP page's server code is VBScript, and so is a `.vbs` file.
+  asp: 'vbscript', vbscript: 'vbscript',
 };
 /**
  * One language written in two kinds of file: TypeScript in `.ts` and `.tsx`,
@@ -278,6 +281,9 @@ export function gateLanguageMatch(
   if (!result) return result;
   // No code family on the reference's side: no target can cross a boundary.
   if (CODE_FAMILY[ref.language] === undefined) return result;
+  // An ASP `#include` pastes in a file of any kind as text (an HTML fragment,
+  // a script block another extension's language claims): it names a file.
+  if (ref.language === 'asp' && ref.referenceKind === 'imports') return result;
   if (context.getNodeById) {
     let languages = TARGET_LANGUAGE.get(context);
     if (!languages) {
@@ -5013,7 +5019,7 @@ const JS_FAMILY = new Set<string>(['typescript', 'tsx', 'javascript', 'jsx', 'vu
 const JS_TS = new Set<string>(['typescript', 'tsx', 'javascript', 'jsx']);
 
 /** Languages whose identifiers resolve regardless of case. */
-export const CASE_INSENSITIVE_LANGUAGES = new Set<string>(['php', 'pascal', 'cfml', 'cfscript', 'cfquery', 'cobol', 'vbnet']);
+export const CASE_INSENSITIVE_LANGUAGES = new Set<string>(['php', 'pascal', 'cfml', 'cfscript', 'cfquery', 'cobol', 'vbnet', 'vbscript', 'asp']);
 
 /**
  * Whether a JS/TS `calls` ref is a RECEIVER-LESS call — `serialize(x)`, not
@@ -29709,6 +29715,14 @@ function matchMethodCallOn(
     const typed = nmTimedT('mc-rusttyped', ref, () => matchRustTypedReceiverCall(objectOrClass!, methodName!, ref, context));
     if (typed !== undefined && (typed === null || !('unread' in typed))) return typed;
     if (typed !== undefined) rustBindingLine = typed.unread;
+  }
+
+  // A VBScript call on a variable is a method of the class the nearest
+  // `Set x = New Cls` gives it, or of nothing in the project when it holds a
+  // `CreateObject` object: `Pick` and `Save` are defined by dozens of classes.
+  if (isVbscriptLanguage(ref.language) && dotMatch) {
+    const typed = nmTimedT('mc-vbstyped', ref, () => matchVbscriptTypedCall(objectOrClass!, methodName!, ref, context));
+    if (typed !== undefined) return typed;
   }
 
   // A Java call on a value a type holds in a static field, `Consts.HELPER.go()`:

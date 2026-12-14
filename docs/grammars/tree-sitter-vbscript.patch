@@ -1,0 +1,776 @@
+diff --git a/grammar.js b/grammar.js
+index 7111b1a..e0e2c09 100644
+--- a/grammar.js
++++ b/grammar.js
+@@ -56,6 +56,14 @@ module.exports = grammar({
+         // at statement level.
+         [$._lvalue, $._primary_expression],
+         [$._lvalue, $._expression],
++        // `Case Foo (1)` / `Case Foo .Bar`: one expression, or a label followed by a statement; the expression wins.
++        [$._case_expression, $.call_expression],
++        [$._case_expression, $.member_expression],
++        [$._case_expression, $.binary_expression],
++        // `Foo (a), b`: an implicit call whose first argument starts with `(`.
++        // `Foo (a)` alone stays a call_expression (implicit_call_statement has dynamic precedence -1).
++        [$.implicit_call_statement, $._primary_expression],
++        [$.implicit_call_statement, $._expression],
+     ],
+ 
+     supertypes: $ => [
+@@ -120,8 +128,7 @@ module.exports = grammar({
+         with_statement: $ => seq(
+             kw('with'),
+             field('object', $._expression),
+-            $._terminator,
+-            repeat($.statement_line),
++            $._body,
+             kw('end'),
+             kw('with')
+         ),
+@@ -160,6 +167,7 @@ module.exports = grammar({
+                 kw('public'),
+                 kw('private')
+             ))),
++            optional(field('default', kw('default'))),
+             kw('function'),
+             field('name', $.identifier),
+             optional(seq(
+@@ -167,8 +175,7 @@ module.exports = grammar({
+                 field('parameters', optional($.parameter_list)),
+                 ')'
+             )),
+-            $._terminator,
+-            repeat($.statement_line),
++            $._body,
+             kw('end'),
+             kw('function')
+         ),
+@@ -178,6 +185,7 @@ module.exports = grammar({
+                 kw('public'),
+                 kw('private')
+             ))),
++            optional(field('default', kw('default'))),
+             kw('sub'),
+             field('name', $.identifier),
+             optional(seq(
+@@ -185,12 +193,23 @@ module.exports = grammar({
+                 field('parameters', optional($.parameter_list)),
+                 ')'
+             )),
+-            $._terminator,
+-            repeat($.statement_line),
++            $._body,
+             kw('end'),
+             kw('sub')
+         ),
+ 
++        // The body of a procedure or a block: lines, or `: stmt : stmt :` on the header's own
++        // line (`Sub Setup : End Sub`, `For i = 1 To n : s = s & x : Next`), which may go on
++        // over more lines (`For i = 1 To n: x = 1` ... `Next`).
++        _body: $ => choice(
++            seq($._terminator, repeat($.statement_line)),
++            seq(
++                ':',
++                repeat(seq($._statement, ':')),
++                optional(seq(optional($._statement), $._terminator, repeat($.statement_line)))
++            )
++        ),
++
+         parameter_list: $ => seq(
+             $.parameter,
+             repeat(seq(',', $.parameter))
+@@ -237,8 +256,10 @@ module.exports = grammar({
+             repeat($.statement_line)
+         ),
+ 
++        // `Else x = 1` — a statement may follow Else on its own line.
+         else_clause: $ => seq(
+             kw('else'),
++            optional($.statement_group),
+             $._terminator,
+             repeat($.statement_line)
+         ),
+@@ -254,8 +275,7 @@ module.exports = grammar({
+                 kw('step'),
+                 field('step', $._expression)
+             )),
+-            $._terminator,
+-            repeat($.statement_line),
++            $._body,
+             kw('next')
+         ),
+ 
+@@ -265,8 +285,7 @@ module.exports = grammar({
+             field('element', $._lvalue),
+             kw('in'),
+             field('group', $._expression),
+-            $._terminator,
+-            repeat($.statement_line),
++            $._body,
+             kw('next')
+         ),
+ 
+@@ -274,8 +293,7 @@ module.exports = grammar({
+             // `Do ... Loop While/Until condition` has precedence to resolve ambiguity
+             prec(1, seq(
+                 kw('do'),
+-                $._terminator,
+-                repeat($.statement_line),
++                $._body,
+                 kw('loop'),
+                 field('loop_type', choice(kw('while'), kw('until'))),
+                 field('condition', $._expression)
+@@ -287,8 +305,7 @@ module.exports = grammar({
+                     field('loop_type', choice(kw('while'), kw('until'))),
+                     field('condition', $._expression)
+                 )),
+-                $._terminator,
+-                repeat($.statement_line),
++                $._body,
+                 kw('loop')
+             )
+         ),
+@@ -296,8 +313,7 @@ module.exports = grammar({
+         while_wend_statement: $ => seq(
+             kw('while'),
+             field('condition', $._expression),
+-            $._terminator,
+-            repeat($.statement_line),
++            $._body,
+             kw('wend')
+         ),
+ 
+@@ -358,8 +374,7 @@ module.exports = grammar({
+                 field('parameters', optional($.parameter_list)),
+                 ')'
+             )),
+-            $._terminator,
+-            repeat($.statement_line),
++            $._body,
+             kw('end'),
+             kw('property')
+         ),
+@@ -375,8 +390,7 @@ module.exports = grammar({
+             '(',
+             field('parameters', $.parameter_list),
+             ')',
+-            $._terminator,
+-            repeat($.statement_line),
++            $._body,
+             kw('end'),
+             kw('property')
+         ),
+@@ -392,8 +406,7 @@ module.exports = grammar({
+             '(',
+             field('parameters', $.parameter_list),
+             ')',
+-            $._terminator,
+-            repeat($.statement_line),
++            $._body,
+             kw('end'),
+             kw('property')
+         ),
+@@ -411,16 +424,24 @@ module.exports = grammar({
+         case_clause: $ => seq(
+             kw('case'),
+             $.case_expression_list,
+-            $._terminator,
++            $._case_label_end,
+             repeat($.statement_line)
+         ),
+ 
+         case_else_clause: $ => seq(
+             kw('case'), kw('else'),
+-            $._terminator,
++            $._case_label_end,
+             repeat($.statement_line)
+         ),
+ 
++        // `Case 1: x = 2` / `Case Else:` / `Case 3   x = 2` — statements may follow the
++        // label on the same line, after a colon or after nothing at all (VBScript accepts both).
++        _case_label_end: $ => choice(
++            $._terminator,
++            seq(':', optional($.statement_group), $._terminator),
++            prec.dynamic(-1, seq($.statement_group, $._terminator))
++        ),
++
+         case_expression_list: $ => seq(
+             $._case_expression,
+             repeat(seq(',', $._case_expression))
+@@ -429,7 +450,7 @@ module.exports = grammar({
+         _case_expression: $ => choice(
+             $._expression,
+             alias(seq($._expression, kw('to'), $._expression), $.range_expression),
+-            alias(seq(kw('is'), field('operator', choice('=', '<>', '<', '<=', '>', '>=')), $._expression), $.is_expression)
++            alias(seq(kw('is'), field('operator', choice('=', '<>', '<', '<=', '>', '>=', '=<', '=>')), $._expression), $.is_expression)
+         ),
+ 
+         declaration_statement: $ => choice(
+@@ -524,7 +545,7 @@ module.exports = grammar({
+             field('right', $._expression)
+         )),
+ 
+-        implicit_call_statement: $ => prec(-1, seq(
++        implicit_call_statement: $ => prec.dynamic(-1, seq(
+             field('function', choice($.identifier, $.member_expression, $.unqualified_member_expression)),
+             field('arguments', $.argument_list)
+         )),
+@@ -566,9 +587,10 @@ module.exports = grammar({
+             ')'
+         )),
+ 
+-        argument_list: $ => seq(
+-            $._expression,
+-            repeat(seq(',', $._expression))
++        // An argument may be left out: `f(, , x)`, `rs.Open sql, , 1, 3`, `f(a, )`.
++        argument_list: $ => choice(
++            seq($._expression, repeat(seq(',', optional($._expression)))),
++            seq(repeat1(','), optional(seq($._expression, repeat(seq(',', optional($._expression))))))
+         ),
+ 
+         binary_expression: $ => choice(
+@@ -592,6 +614,9 @@ module.exports = grammar({
+                 ['<=', 'comparison'],
+                 ['>', 'comparison'],
+                 ['>=', 'comparison'],
++                // VBScript also accepts `=<` and `=>` for `<=` and `>=`.
++                ['=<', 'comparison'],
++                ['=>', 'comparison'],
+                 [kw('is'), 'is'],
+             ].map(([operator, precedence_name]) =>
+                 prec.left(precedence_name, seq(
+@@ -625,9 +650,14 @@ module.exports = grammar({
+         // so every token would include the whitespace before it.
+         // Trade-off: `_` right after a non-space character (e.g. `a,_`) is also
+         // accepted, although VBScript requires whitespace before it.
+-        line_continuation: $ => token(seq('_', choice('\r\n', '\n', '\r'))),
++        // Spaces or tabs may follow the `_` before the line break.
++        line_continuation: $ => token(seq('_', /[ \t]*/, choice('\r\n', '\n', '\r'))),
+ 
+-        identifier: $ => /[a-zA-Z_][a-zA-Z0-9_]*/,
++        // `[Do]` / `[My Name]`: a bracketed (escaped) name may be a keyword or hold spaces.
++        identifier: $ => token(choice(
++            /[a-zA-Z_][a-zA-Z0-9_]*/,
++            /\[[^\]\r\n]+\]/
++        )),
+ 
+         // Content tokens are immediate so no extras (comments, whitespace) can be
+         // lexed inside a string, and prec(1) lets content win over a longer
+diff --git a/test/corpus/classes.txt b/test/corpus/classes.txt
+index 996213f..6c8a3fd 100644
+--- a/test/corpus/classes.txt
++++ b/test/corpus/classes.txt
+@@ -263,3 +263,86 @@ End Class
+         (class_statement_group
+           (sub_declaration
+             (identifier)))))))
++
++==================
++Default Function and Sub
++==================
++
++Class MyClass
++Public Default Function Item(index)
++End Function
++Public Default Sub Run()
++End Sub
++End Class
++
++---
++(source_file
++  (statement_line)
++  (statement_line
++    (statement_group
++      (class_statement
++        (identifier)
++        (class_statement_group
++          (function_declaration
++            (identifier)
++            (parameter_list
++              (parameter
++                (identifier)))))
++        (class_statement_group
++          (sub_declaration
++            (identifier)))))))
++
++==================
++Property on one line joined by colons
++==================
++
++Class C
++  Public Property Get First : First = m_first : End Property
++End Class
++
++---
++
++(source_file
++  (statement_line)
++  (statement_line
++    (statement_group
++      (class_statement
++        (identifier)
++        (class_statement_group
++          (property_get_statement
++            (identifier)
++            (expression_statement
++              (assignment_expression
++                (identifier)
++                (identifier)))))))))
++
++==================
++Bracketed method name
++==================
++
++Class C
++  Public Function [Get](delim)
++    [Get] = delim
++  End Function
++End Class
++
++---
++
++(source_file
++  (statement_line)
++  (statement_line
++    (statement_group
++      (class_statement
++        (identifier)
++        (class_statement_group
++          (function_declaration
++            (identifier)
++            (parameter_list
++              (parameter
++                (identifier)))
++            (statement_line
++              (statement_group
++                (expression_statement
++                  (assignment_expression
++                    (identifier)
++                    (identifier)))))))))))
+diff --git a/test/corpus/control_flow.txt b/test/corpus/control_flow.txt
+index ad0b194..1b46758 100644
+--- a/test/corpus/control_flow.txt
++++ b/test/corpus/control_flow.txt
+@@ -412,3 +412,125 @@ End Select
+                 (assignment_expression
+                   (identifier)
+                   (number_literal))))))))))
++
++==================
++Select Case with colon after the label
++==================
++
++Select Case x
++  Case 1: y = "one"
++  Case 2:
++    y = "two"
++  Case Else: y = "other" : z = 1
++End Select
++
++---
++(source_file
++  (statement_line)
++  (statement_line
++    (statement_group
++      (select_case_statement
++        (identifier)
++        (case_clause
++          (case_expression_list
++            (number_literal))
++          (statement_group
++            (expression_statement
++              (assignment_expression
++                (identifier)
++                (string_literal)))))
++        (case_clause
++          (case_expression_list
++            (number_literal))
++          (statement_line
++            (statement_group
++              (expression_statement
++                (assignment_expression
++                  (identifier)
++                  (string_literal))))))
++        (case_else_clause
++          (statement_group
++            (expression_statement
++              (assignment_expression
++                (identifier)
++                (string_literal)))
++            (expression_statement
++              (assignment_expression
++                (identifier)
++                (number_literal)))))))))
++
++==================
++Select Case with a statement right after the label
++==================
++
++Select Case x
++  Case 3   y = 1
++  Case Foo(1)
++    y = 2
++  Case Else y = 0
++End Select
++
++---
++
++(source_file
++  (statement_line)
++  (statement_line
++    (statement_group
++      (select_case_statement
++        (identifier)
++        (case_clause
++          (case_expression_list
++            (number_literal))
++          (statement_group
++            (expression_statement
++              (assignment_expression
++                (identifier)
++                (number_literal)))))
++        (case_clause
++          (case_expression_list
++            (call_expression
++              (identifier)
++              (argument_list
++                (number_literal))))
++          (statement_line
++            (statement_group
++              (expression_statement
++                (assignment_expression
++                  (identifier)
++                  (number_literal))))))
++        (case_else_clause
++          (statement_group
++            (expression_statement
++              (assignment_expression
++                (identifier)
++                (number_literal)))))))))
++
++==================
++Else with a statement on the same line
++==================
++
++If a Then
++  x = 1
++Else y = 2
++End If
++
++---
++
++(source_file
++  (statement_line)
++  (statement_line
++    (statement_group
++      (block_if_statement
++        (identifier)
++        (statement_line
++          (statement_group
++            (expression_statement
++              (assignment_expression
++                (identifier)
++                (number_literal)))))
++        (else_clause
++          (statement_group
++            (expression_statement
++              (assignment_expression
++                (identifier)
++                (number_literal)))))))))
+diff --git a/test/corpus/expressions.txt b/test/corpus/expressions.txt
+index 2702b5b..6429d6c 100644
+--- a/test/corpus/expressions.txt
++++ b/test/corpus/expressions.txt
+@@ -501,3 +501,139 @@ arr(i) = value
+             (argument_list
+               (identifier)))
+           (identifier))))))
++
++==================
++Omitted arguments
++==================
++
++x = f(, , a)
++rs.Open sql, , 1, 3
++y = g(a, )
++
++---
++
++(source_file
++  (statement_line)
++  (statement_line
++    (statement_group
++      (expression_statement
++        (assignment_expression
++          (identifier)
++          (call_expression
++            (identifier)
++            (argument_list
++              (identifier)))))))
++  (statement_line
++    (statement_group
++      (implicit_call_statement
++        (member_expression
++          (identifier)
++          (identifier))
++        (argument_list
++          (identifier)
++          (number_literal)
++          (number_literal)))))
++  (statement_line
++    (statement_group
++      (expression_statement
++        (assignment_expression
++          (identifier)
++          (call_expression
++            (identifier)
++            (argument_list
++              (identifier))))))))
++
++==================
++Comparison operators =< and =>
++==================
++
++x = a =< b
++y = a => b
++
++---
++
++(source_file
++  (statement_line)
++  (statement_line
++    (statement_group
++      (expression_statement
++        (assignment_expression
++          (identifier)
++          (binary_expression
++            (identifier)
++            (identifier))))))
++  (statement_line
++    (statement_group
++      (expression_statement
++        (assignment_expression
++          (identifier)
++          (binary_expression
++            (identifier)
++            (identifier)))))))
++
++==================
++Bracketed identifiers
++==================
++
++[Select] = [My Value]
++
++---
++
++(source_file
++  (statement_line)
++  (statement_line
++    (statement_group
++      (expression_statement
++        (assignment_expression
++          (identifier)
++          (identifier))))))
++
++==================
++Implicit call with a parenthesized first argument
++==================
++
++Assert (a Is b), msg
++Foo (a)
++
++---
++
++(source_file
++  (statement_line)
++  (statement_line
++    (statement_group
++      (implicit_call_statement
++        (identifier)
++        (argument_list
++          (parenthesized_expression
++            (binary_expression
++              (identifier)
++              (identifier)))
++          (identifier)))))
++  (statement_line
++    (statement_group
++      (expression_statement
++        (call_expression
++          (identifier)
++          (argument_list
++            (identifier)))))))
++
++==================
++Line continuation followed by spaces
++==================
++
++x = a & _  
++    b
++
++---
++
++(source_file
++  (statement_line)
++  (statement_line
++    (statement_group
++      (expression_statement
++        (assignment_expression
++          (identifier)
++          (binary_expression
++            (identifier)
++            (line_continuation)
++            (identifier)))))))
+diff --git a/test/corpus/loops.txt b/test/corpus/loops.txt
+index 9aa49a7..2c32a60 100644
+--- a/test/corpus/loops.txt
++++ b/test/corpus/loops.txt
+@@ -280,3 +280,88 @@ Loop
+                 (binary_expression
+                   (identifier)
+                   (number_literal))))))))))
++
++==================
++Loops on one line joined by colons
++==================
++
++For i = 1 To n : s = s & x : Next
++For Each k In d : Response.Write k : Next
++Do While Not rs.EOF : rs.MoveNext : Loop
++While a : a = False : Wend
++
++---
++
++(source_file
++  (statement_line)
++  (statement_line
++    (statement_group
++      (for_statement
++        (identifier)
++        (number_literal)
++        (identifier)
++        (expression_statement
++          (assignment_expression
++            (identifier)
++            (binary_expression
++              (identifier)
++              (identifier)))))))
++  (statement_line
++    (statement_group
++      (for_each_statement
++        (identifier)
++        (identifier)
++        (implicit_call_statement
++          (member_expression
++            (identifier)
++            (identifier))
++          (argument_list
++            (identifier))))))
++  (statement_line
++    (statement_group
++      (do_loop_statement
++        (unary_expression
++          (member_expression
++            (identifier)
++            (identifier)))
++        (expression_statement
++          (member_expression
++            (identifier)
++            (identifier))))))
++  (statement_line
++    (statement_group
++      (while_wend_statement
++        (identifier)
++        (expression_statement
++          (assignment_expression
++            (identifier)
++            (boolean_literal)))))))
++
++==================
++For header followed by a colon and more lines
++==================
++
++For i = 1 To n: y = i
++  z = y
++Next
++
++---
++
++(source_file
++  (statement_line)
++  (statement_line
++    (statement_group
++      (for_statement
++        (identifier)
++        (number_literal)
++        (identifier)
++        (expression_statement
++          (assignment_expression
++            (identifier)
++            (identifier)))
++        (statement_line
++          (statement_group
++            (expression_statement
++              (assignment_expression
++                (identifier)
++                (identifier)))))))))
+diff --git a/test/corpus/procedures.txt b/test/corpus/procedures.txt
+index d83dc01..38e7fbd 100644
+--- a/test/corpus/procedures.txt
++++ b/test/corpus/procedures.txt
+@@ -432,3 +432,27 @@ End Function
+     (statement_group
+       (function_declaration
+         (identifier)))))
++
++==================
++Procedures on one line joined by colons
++==================
++
++Sub Setup : End Sub
++Function F() : F = 1 : End Function
++
++---
++
++(source_file
++  (statement_line)
++  (statement_line
++    (statement_group
++      (sub_declaration
++        (identifier))))
++  (statement_line
++    (statement_group
++      (function_declaration
++        (identifier)
++        (expression_statement
++          (assignment_expression
++            (identifier)
++            (number_literal)))))))
+diff --git a/test/corpus/with_statement.txt b/test/corpus/with_statement.txt
+index 0a454c1..9ea623c 100644
+--- a/test/corpus/with_statement.txt
++++ b/test/corpus/with_statement.txt
+@@ -121,3 +121,23 @@ End With
+     (statement_group
+       (with_statement
+         (identifier)))))
++
++==================
++With on one line joined by colons
++==================
++
++With x : .Add 1 : End With
++
++---
++
++(source_file
++  (statement_line)
++  (statement_line
++    (statement_group
++      (with_statement
++        (identifier)
++        (implicit_call_statement
++          (unqualified_member_expression
++            (identifier))
++          (argument_list
++            (number_literal)))))))
