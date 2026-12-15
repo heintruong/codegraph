@@ -157,6 +157,22 @@ w.Run 1, 2
     // `arr(0)` reads the array Helper declares.
     expect(refs).toEqual(['calls:Helper', 'calls:w.Run', 'instantiates:Widget']);
   });
+
+  it('reads a call written after an operator', () => {
+    // The grammar parses `a & Foo(x)` as `(a & Foo)(x)`: the callee is the right-most operand.
+    const { unresolvedReferences } = extractFromSource('ops.vbs', [
+      'Dim rs',
+      'If y = Baz(x) Then q = 1',
+      'd = "a" & rs("f") & Qux(1)',
+      'e = x And Zed(1) Or Ack(2)',
+      'Response.Write "<b>" & Name(id) & "</b>"',
+      'c = 1 + obj.Meth(x)',
+      't = "a" & Easp.Str.Trim(x)',
+      'n = Not Foo(x)',
+    ].join('\n'));
+    const calls = unresolvedReferences.filter((r) => r.referenceKind === 'calls').map((r) => `${r.referenceName}@${r.line}`).sort();
+    expect(calls).toEqual(['Ack@4', 'Baz@2', 'Easp.Str.Trim@7', 'Foo@8', 'Name@5', 'Qux@3', 'Zed@4', 'obj.Meth@6'].sort());
+  });
 });
 
 describe('ASP includes and calls across files', () => {
@@ -264,5 +280,83 @@ describe('ASP includes and calls across files', () => {
     };
     // `rs` is an ADODB object and `re` a VBScript RegExp: neither calls a project method.
     expect(callsFrom('inc/process.asp')).toEqual(['cls_customer::Pick@10', 'cls_page::Pick@2', 'cls_page::Save@4']);
+  });
+
+  it('never links a bare name to another class\'s method', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cg-asp-'));
+    dirs.push(dir);
+    const write = (rel: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), text);
+    };
+    // A string helper class whose methods are named like VBScript's own functions.
+    write('lib/str.asp', [
+      '<%',
+      'Class EasyStr',
+      '  Private tpl',
+      '  Public Sub Show',
+      '    tpl "top", 0',
+      '  End Sub',
+      '  Public Function Len(s)',
+      '  End Function',
+      '  Public Function Trim(s)',
+      '    Trim = Len(s)',
+      '  End Function',
+      '  Public Function Pad(s)',
+      '    Pad = Me.Trim(s)',
+      '  End Function',
+      '  Public Function IIF(c, a, b)',
+      '  End Function',
+      '  Public Function Form(k)',
+      '  End Function',
+      'End Class',
+      '%>',
+    ].join('\n'));
+    write('lib/util.asp', '<%\nDim RS\nFunction IIF(c, a, b)\nEnd Function\nSub Db_Open(sql)\nEnd Sub\n%>\n');
+    // A copy of the helper in a page that is not included: the included one is called.
+    write('old/util.asp', '<%\nSub Db_Open(sql)\nEnd Sub\n%>\n');
+    write('page.asp', [
+      '<!--#include file="lib/str.asp"-->',
+      '<!--#include file="lib/util.asp"-->',
+      '<%',
+      'Function Clean(s)',
+      '  Clean = Trim(Len(s))',
+      '  t = IIF(s, "a", "b")',
+      '  k = Request.Form("k")',
+      '  call db_open("select 1")',
+      '  n = RS("name")',
+      'End Function',
+      'Response.Write Clean("x")',
+      '%>',
+    ].join('\n'));
+
+    const cg = CodeGraph.initSync(dir);
+    graphs.push(cg);
+    await cg.indexAll();
+
+    const callsFrom = (file: string) => {
+      const out: string[] = [];
+      for (const n of cg.getNodesInFile(file)) {
+        for (const e of cg.getOutgoingEdges(n.id)) {
+          if (e.kind === 'calls') out.push(`${n.name}->${cg.getNode(e.target)!.qualifiedName}`);
+        }
+      }
+      return out.sort();
+    };
+    // `Trim` and `Len` on the page are VBScript's, `IIF` the page procedure and
+    // `Request.Form` ASP's own; inside the class they are its own members.
+    // VBScript ignores case: `db_open` calls `Db_Open`.
+    expect(callsFrom('page.asp')).toEqual(['Clean->Db_Open', 'Clean->IIF', 'page.asp->Clean']);
+    const clean = cg.getNodesInFile('page.asp').find((n) => n.name === 'Clean')!;
+    const dbOpen = cg.getOutgoingEdges(clean.id).map((e) => cg.getNode(e.target)!).find((n) => n.name === 'Db_Open')!;
+    expect(dbOpen.filePath).toBe('lib/util.asp');
+
+    // A page whose include is broken: the copy nearest it in the tree, not the first by name.
+    write('zone/lib/util.asp', '<%\nSub Db_Open(sql)\nEnd Sub\n%>\n');
+    write('zone/sub/moved.asp', '<!--#include file="../../gone/util.asp"-->\n<%\nSub Go\n  Db_Open "x"\nEnd Sub\n%>\n');
+    await cg.sync();
+    const go = cg.getNodesInFile('zone/sub/moved.asp').find((n) => n.name === 'Go')!;
+    expect(cg.getOutgoingEdges(go.id).map((e) => cg.getNode(e.target)!.filePath)).toEqual(['zone/lib/util.asp']);
+    expect(callsFrom('lib/str.asp')).toEqual(['Pad->EasyStr::Trim', 'Trim->EasyStr::Len']);
   });
 });

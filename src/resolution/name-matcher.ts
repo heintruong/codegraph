@@ -17,7 +17,7 @@ import { JS_ARRAY_METHODS, JS_BROWSER_HOST_GLOBALS, JS_BUILT_INS, JS_BUILTIN_MET
 import { SWIFT_TYPE_PATH_CALL, resolveSwiftTypePathCall } from './swift-type-visibility';
 import { dartImportPrefixes, dartLibrarySees, dartPrefixSees, dartPrivateVisible, inSameDartLibrary } from './dart-libraries';
 import { isDartLocallyBound } from './dart-local-scope';
-import { isVbscriptLanguage, matchVbscriptTypedCall } from './vbscript-receivers';
+import { isVbscriptLanguage, matchVbscriptBareName, matchVbscriptTypedCall } from './vbscript-receivers';
 import { breakVbTie, isVbMemberInScope, isVbNestedTypeInScope, isVbTypeQualifiedBy, matchVbTypedCall, preferVbProject, sameVbProject } from './vbnet-receivers';
 import { cppAliasedClass, cppAliasedTypeName, cppAliasedTypeWritten, cppDeclaresLocalAlias, cppParentScope, cppScopesWithin, cppTemplateArguments, cppTemplateParameters, cppTypeNamesDeclared, cppTypeSegments, isCppPointerType, resolveCppAliasedType, stripCppTemplateArguments, type CppAliasedType } from './cpp-type-aliases';
 import { clearCppNamespaceMemos, cppMacroNamespaceFrames, cppMacroNamespaceHeads, cppNameMacros, cppNamespaceAliases } from './cpp-namespaces';
@@ -39105,6 +39105,13 @@ function matchReferenceInner(
     // `(new Foo())->bar()`: a method of the class built there, or nothing.
     const constructed = matchPhpNewReceiverCall(ref, context);
     if (constructed !== undefined) return constructed;
+  }
+
+  // A bare VBScript name never reaches another class's member (`Len(s)` is
+  // VBScript's own, not a string helper class's `Len`).
+  if (isVbscriptLanguage(ref.language) && /^[A-Za-z_]\w*$/.test(ref.referenceName)) {
+    const bare = matchVbscriptBareName(ref, context);
+    if (bare !== undefined) return bare;
   }
 
   // A python name imported from a module the project does not provide — `from

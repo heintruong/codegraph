@@ -28,11 +28,32 @@ function unbracket(name: string): string {
 }
 
 /**
- * The name a callee expression calls: `Foo`, `obj.Foo`, or `Foo` for a call
- * through `Me` or through anything that is not a plain name. A call through an
- * intrinsic object, or a `.Foo` inside `With`, has no name to give.
+ * The grammar binds a call looser than an operator: `a & Foo(x)` parses as
+ * `(a & Foo)(x)` and `1 + obj.M(x)` as `(1 + obj).M(x)`. What is called, or
+ * called through, is the right-most operand.
+ */
+function rightmost(node: SyntaxNode | null): SyntaxNode | null {
+  while (node?.type === 'binary_expression') node = node.childForFieldName('right');
+  return node;
+}
+
+/** `a` or `a.b.c` as written, for a receiver that is a chain of plain names; undefined otherwise. */
+function receiverPath(node: SyntaxNode | null, source: string): string | undefined {
+  node = rightmost(node);
+  if (node?.type === 'identifier') return unbracket(getNodeText(node, source));
+  if (node?.type !== 'member_expression') return undefined;
+  const object = receiverPath(node.childForFieldName('object'), source);
+  const property = node.childForFieldName('property');
+  return object && property ? `${object}.${unbracket(getNodeText(property, source))}` : undefined;
+}
+
+/**
+ * The name a callee expression calls: `Foo`, `obj.Foo`, `a.b.Foo`, or `Foo`
+ * for a call through `Me` or through anything that is not a chain of names. A
+ * call through an intrinsic object has no name to give.
  */
 function calleeName(fn: SyntaxNode | null, source: string): string | undefined {
+  fn = rightmost(fn);
   if (!fn) return undefined;
   // `Request("id")` / `Session("user")` read a collection.
   if (fn.type === 'identifier') {
@@ -50,10 +71,12 @@ function calleeName(fn: SyntaxNode | null, source: string): string | undefined {
     while (block && block.type !== 'with_statement') block = block.parent;
     object = block?.childForFieldName('object') ?? null;
   }
-  if (object?.type !== 'identifier') return member;
-  const receiver = getNodeText(object, source);
-  if (INTRINSIC_OBJECTS.test(receiver)) return undefined;
-  return /^me$/i.test(receiver) ? member : `${unbracket(receiver)}.${member}`;
+  const receiver = receiverPath(object, source);
+  if (!receiver) return member;
+  const [first, ...rest] = receiver.split('.');
+  if (INTRINSIC_OBJECTS.test(first!)) return undefined;
+  if (/^me$/i.test(first!)) return rest.length > 0 ? `${rest.join('.')}.${member}` : member;
+  return `${receiver}.${member}`;
 }
 
 const SCOPE_TYPES = new Set([
@@ -117,7 +140,7 @@ function callOf(node: SyntaxNode, source: string): string | undefined {
       const left = parent?.type === 'assignment_expression' || parent?.type === 'set_statement'
         ? parent.childForFieldName('left') : null;
       if (left && left.startIndex === node.startIndex && left.endIndex === node.endIndex) return undefined;
-      const fn = node.childForFieldName('function');
+      const fn = rightmost(node.childForFieldName('function'));
       if (fn?.type === 'identifier' && isDeclaredVariable(node, getNodeText(fn, source), source)) return undefined;
       return calleeName(fn, source);
     }
